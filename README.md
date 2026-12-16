@@ -1,78 +1,45 @@
 # repo-drift-detector
 
-Deterministic repository drift analysis for AI-assisted engineering workflows. **repo-drift-detector** summarizes how much a Git branch has diverged from a base ref and assigns a simple **risk level** (low / medium / high) with **machine-readable** output. It is meant for code review and automation: you get a structured view of scope, file mix, and heuristics—not just a raw file list.
+Deterministic Ruby CLI for reviewing repository change scope and risk in AI-assisted engineering workflows. It turns a Git diff against a chosen base ref into file categories, risk level (low / medium / high), a 0–100 score, reason codes and machine-readable output. Reviewers can use these signals before inspecting a PR; they are heuristics, not proof of defects, architecture conformance or alignment with requirements.
 
 Passing tests and green CI do not guarantee repository quality: a branch can pass checks while scope, file mix, or change patterns still warrant extra review.
+
+## Quick start
+
+Ruby 3.1+ and Git are required; the development toolchain pins Ruby 3.4.9 via mise. The project is not published to RubyGems.org according to its [gemspec](repo-drift-detector.gemspec).
+
+```bash
+git clone https://github.com/szymoniwacz/repo-drift-detector.git
+cd repo-drift-detector
+mise install
+mise exec -- gem build repo-drift-detector.gemspec
+mise exec -- gem install --local repo-drift-detector-0.1.0.gem
+```
+
+In the repository you want to inspect (with the same Ruby toolchain on PATH):
+
+```bash
+repo-drift-detector analyze --base main --format json
+repo-drift-detector explain --base origin/main
+```
+
+The CLI runs `git diff --name-only <ref>` and `git diff --numstat <ref>`. It compares the tracked working tree (including staged and unstaged tracked changes) with the specified ref, not necessarily a merge base. Git-untracked files are not included. The analysis is offline; the optional OpenAI interpreter is only used when requested.
 
 ## Why not “just git diff”
 
 The tool still uses Git to discover what changed, but it **interprets** that diff:
 
 - Groups paths into **documentation**, **test**, and **production**-style files
-- **Numstat**-style totals per file, **large-change** detection (configurable threshold)
-- An **unsafe change ratio** (production vs test file counts)
+- **Numstat**-style totals per file, **large-change** detection (20 or more changed lines per file; overall risk thresholds are configurable)
+- An **unsafe change ratio** (production-file count divided by the greater of test-file count or 1)
 - **High-risk file** hints (paths touching sensitive areas, e.g. CLI/commands/analyzer)
 - A **risk tier**, **`risk_score`** (0–100), and **`risk_reasons`** from thresholds in **`.repo-drift-detector.yml`**
 
 So the output is closer to a small drift report than `git diff --stat`.
 
-## Architecture
-
-```
-lib/repo/drift/detector/
-├── analyzer.rb              # Git diff + file categorization + risk metrics
-├── risk_evaluator.rb        # risk_level, risk_score, risk_reasons from thresholds
-├── config.rb                # .repo-drift-detector.yml
-├── commands/
-│   ├── analyze.rb           # analyze CLI
-│   ├── explain.rb           # explain CLI (argv, output file, exit codes)
-│   └── explain_runner.rb    # explain workflow: analysis → interpreters → render
-├── explanation/
-│   ├── context.rb           # compact signal hash for explanations
-│   ├── comparison.rb        # side-by-side deterministic vs static-ai text
-│   ├── prompt_builder.rb    # internal prompt text (not shown to users)
-│   └── ai_response_composer.rb  # user-visible static-ai wording
-├── interpreters/                     # Repo::Drift::Detector::Interpreters
-│   ├── deterministic_interpreter.rb  # rule-based explanation
-│   ├── static_ai_interpreter.rb      # offline “AI-style” explanation
-│   └── ai_interpreter.rb             # OpenAI-backed explanation (network)
-└── renderers/
-    ├── text_renderer.rb     # analyze text report
-    ├── json_renderer.rb     # JSON formatting
-    ├── explanation_renderer.rb       # deterministic explanation body
-    ├── explanation_markdown_renderer.rb
-    ├── comparison_text_renderer.rb
-    └── comparison_markdown_renderer.rb
-```
-
-| Layer | Responsibility |
-|-------|----------------|
-| **Commands** | Parse CLI flags, load config, write stdout/files, exit codes |
-| **Analyzer** | Run git diff, categorize files, compute change stats |
-| **RiskEvaluator** | Map metrics to risk level, score, and reason codes |
-| **ExplanationContext** | Normalize `summary` into explanation inputs |
-| **Interpreters** | Turn context into explanation **text** |
-| **Renderers** | Format text for CLI: plain, JSON, or markdown |
-
-### Interpreters
-
-- **`deterministic`** (default): rule-based narrative from observable file-change signals (`ExplanationRenderer`). No network.
-- **`static-ai`**: offline, **fully deterministic** “AI-style” prose (`AiResponseComposer`). Uses `PromptBuilder` internally to stay grounded in signals but **does not** print prompt templates or instructions. No network, no API keys, no LLM.
-- **`ai`**: real OpenAI-backed explanation via `Ai::OpenAiClient` (Chat Completions). Requires **`OPENAI_API_KEY`**; optional **`OPENAI_MODEL`** (default `gpt-4o-mini`). Makes a network call; output is not deterministic. Missing or invalid configuration exits **2** with a clear stderr message.
-
-### Compare mode
-
-`explain --compare` runs **both** interpreters on the same signals and prints deterministic text, static-ai text, and short comparison notes. JSON uses a `comparison` object instead of top-level `explanation` / `interpreter`.
-
 ## Installation
 
-```ruby
-gem 'repo-drift-detector'
-```
-
-```bash
-gem install repo-drift-detector
-```
+Use the local gem build in [Quick start](#quick-start). Alternatively, run from a source clone with the bundled development dependencies. Do not rely on an unpublished RubyGems package.
 
 From a clone, use your Ruby toolchain (this repo uses **mise**):
 
@@ -97,7 +64,9 @@ mise exec -- bundle exec exe/repo-drift-detector <command> [options]
 
 Output formats: **`text`** (default), **`json`**, and for **`explain`** only **`markdown`**.
 
-### Quick start
+### Quick start from a source clone
+
+The following commands inspect the source clone itself. For another repository, use the installed CLI described above.
 
 ```bash
 mise exec -- ruby exe/repo-drift-detector analyze --base main
@@ -152,6 +121,8 @@ Options:
 
 ### Example output
 
+Illustrative excerpt, not a recorded run:
+
 ```
 Analyzing repository drift...
 Base: main
@@ -168,6 +139,8 @@ Risk reasons:
 
 ### JSON output (example)
 
+Illustrative excerpt (not a recorded CLI run): one production file with 45 changed lines and one test file with 8 changed lines, using the default risk thresholds. The unsafe change ratio is `1 / max(1, 1) = 1.0`; risk score is `floor(53/100*40) + floor(1/3*25) + floor(1/3*15) = 34`. The production file is assumed not to match the high-risk path heuristic.
+
 Top-level fields include the full analysis plus a compact **`summary`** object:
 
 ```json
@@ -176,17 +149,17 @@ Top-level fields include the full analysis plus a compact **`summary`** object:
   "base": "main",
   "changed_file_count": 2,
   "risk_level": "medium",
-  "risk_score": 27,
+  "risk_score": 34,
   "summary": {
     "risk_level": "medium",
-    "risk_score": 27,
+    "risk_score": 34,
     "changed_file_count": 2,
     "production_file_count": 1,
     "test_file_count": 1,
     "documentation_file_count": 0,
-    "unsafe_change_ratio": 0.0,
+    "unsafe_change_ratio": 1.0,
     "high_risk_file_count": 0,
-    "large_change_count": 0
+    "large_change_count": 1
   }
 }
 ```
@@ -254,6 +227,54 @@ Text output uses `=== Deterministic explanation ===`, `=== Static AI explanation
 
 ---
 
+## Architecture
+
+```
+lib/repo/drift/detector/
+├── analyzer.rb              # Git diff + file categorization + risk metrics
+├── risk_evaluator.rb        # risk_level, risk_score, risk_reasons from thresholds
+├── config.rb                # .repo-drift-detector.yml
+├── commands/
+│   ├── analyze.rb           # analyze CLI
+│   ├── explain.rb           # explain CLI (argv, output file, exit codes)
+│   └── explain_runner.rb    # explain workflow: analysis → interpreters → render
+├── explanation/
+│   ├── context.rb           # compact signal hash for explanations
+│   ├── comparison.rb        # side-by-side deterministic vs static-ai text
+│   ├── prompt_builder.rb    # internal prompt text (not shown to users)
+│   └── ai_response_composer.rb  # user-visible static-ai wording
+├── interpreters/                     # Repo::Drift::Detector::Interpreters
+│   ├── deterministic_interpreter.rb  # rule-based explanation
+│   ├── static_ai_interpreter.rb      # offline “AI-style” explanation
+│   └── ai_interpreter.rb             # OpenAI-backed explanation (network)
+└── renderers/
+    ├── text_renderer.rb     # analyze text report
+    ├── json_renderer.rb     # JSON formatting
+    ├── explanation_renderer.rb       # deterministic explanation body
+    ├── explanation_markdown_renderer.rb
+    ├── comparison_text_renderer.rb
+    └── comparison_markdown_renderer.rb
+```
+
+| Layer | Responsibility |
+|-------|----------------|
+| **Commands** | Parse CLI flags, load config, write stdout/files, exit codes |
+| **Analyzer** | Run git diff, categorize files, compute change stats |
+| **RiskEvaluator** | Map metrics to risk level, score, and reason codes |
+| **ExplanationContext** | Normalize `summary` into explanation inputs |
+| **Interpreters** | Turn context into explanation **text** |
+| **Renderers** | Format text for CLI: plain, JSON, or markdown |
+
+### Interpreters
+
+- **`deterministic`** (default): rule-based narrative from observable file-change signals (`ExplanationRenderer`). No network.
+- **`static-ai`**: offline, **fully deterministic** “AI-style” prose (`AiResponseComposer`). Uses `PromptBuilder` internally to stay grounded in signals but **does not** print prompt templates or instructions. No network, no API keys, no LLM.
+- **`ai`**: real OpenAI-backed explanation via `Ai::OpenAiClient` (Chat Completions). Requires **`OPENAI_API_KEY`**; optional **`OPENAI_MODEL`** (default `gpt-4o-mini`). Makes a network call; output is not deterministic. Missing or invalid configuration exits **2** with a clear stderr message.
+
+### Compare mode
+
+`explain --compare` runs the **deterministic and static-ai** interpreters on the same signals and prints deterministic text, static-ai text, and short comparison notes. JSON uses a `comparison` object instead of top-level `explanation` / `interpreter`.
+
 ## Configuration
 
 Optional repo-local file **`.repo-drift-detector.yml`**:
@@ -268,6 +289,8 @@ risk:
 `high_change_threshold` must be **greater than** `medium_change_threshold`. Invalid YAML or bad values make commands exit **2**.
 
 ## CI and drift artifacts
+
+[CI workflow](.github/workflows/ci.yml) · [Example successful run](https://github.com/szymoniwacz/repo-drift-detector/actions/runs/26329343353)
 
 On **pull requests** and **pushes to `main`**, GitHub Actions runs RSpec, RuboCop, then:
 
@@ -290,10 +313,16 @@ mise exec -- bundle exec rubocop
 
 Specs mirror `lib/` where practical: `spec/repo/drift/detector/commands/`, `interpreters/`, `explanation/`, `renderers/`.
 
+## Limitations
+
+- File classification and risk signals are path/count heuristics; the CLI does not prove semantic intent, test coverage, or architectural correctness.
+- The analysis reads Git changes against the supplied ref and does not include untracked files.
+- Offline explanations are deterministic; the real AI interpreter is optional, requires network access and sends structured signals to the configured provider.
+
 ## Contributing
 
 Issues and pull requests are welcome.
 
 ## License
 
-MIT. See [MIT License](https://opensource.org/licenses/MIT).
+MIT. See [LICENSE.txt](LICENSE.txt).
