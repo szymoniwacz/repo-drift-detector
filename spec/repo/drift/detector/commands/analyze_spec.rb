@@ -8,6 +8,11 @@ require 'json'
 
 RSpec.describe Repo::Drift::Detector::Commands::Analyze do
   describe '#call' do
+    before do
+      allow_any_instance_of(Repo::Drift::Detector::GitDiff).to receive(:changed_file_names).and_return('')
+      allow_any_instance_of(Repo::Drift::Detector::GitDiff).to receive(:numstat_lines).and_return('')
+    end
+
     it 'prints goal and base' do
       argv = ['--goal', 'feature-branch', '--base', 'main']
       command = described_class.new(argv)
